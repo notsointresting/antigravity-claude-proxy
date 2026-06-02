@@ -1,0 +1,3 @@
+## 2026-06-02 - [HybridStrategy #getCandidates Optimization]
+**Learning:** Chained array methods like `.map().filter()` inside a hot path (such as evaluating multiple candidate accounts) create intermediate arrays that cause significant garbage collection pressure. Replacing them with a single-pass `for` loop and pre-allocated arrays (or using max-finding instead of sorting) greatly improves performance without changing functionality.
+**Action:** When working on selection or filtering algorithms over collections, replace multiple chained array operations (`.map`, `.filter`, `.sort`) with single-pass `for` loops, especially if the operation is on a hot path.

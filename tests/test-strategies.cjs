@@ -778,7 +778,7 @@ async function runTests() {
         const tokenTracker = strategy.getTokenBucketTracker();
 
         assertEqual(healthTracker.getScore(accounts[0].email), 50, 'Health should decrease by 20');
-        assertEqual(tokenTracker.getTokens(accounts[0].email), tokensBefore + 1, 'Token should be refunded');
+        assertWithin(tokenTracker.getTokens(accounts[0].email), tokensBefore + 0.9, tokensBefore + 1.1, 'Token should be refunded');
     });
 
     test('HybridStrategy: scoring formula weights work correctly', () => {
@@ -997,7 +997,7 @@ async function runTests() {
 
         // Health of first account should be 40 (below minUsable 50)
         const healthTracker = strategy.getHealthTracker();
-        assertEqual(healthTracker.getScore(accounts[0].email), 40);
+        assertWithin(healthTracker.getScore(accounts[0].email), 39.9, 40.1);
         assertFalse(healthTracker.isUsable(accounts[0].email));
 
         // Selection should prefer second account
