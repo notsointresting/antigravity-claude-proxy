@@ -75,18 +75,20 @@ export class HybridStrategy extends BaseStrategy {
             return { account: null, index: 0, waitMs };
         }
 
-        // Score and sort candidates
-        const scored = candidates.map(({ account, index }) => ({
-            account,
-            index,
-            score: this.#calculateScore(account, modelId)
-        }));
+        const now = Date.now();
 
-        scored.sort((a, b) => b.score - a.score);
+        // Score and find the best candidate in a single pass
+        let best = null;
+        for (let i = 0; i < candidates.length; i++) {
+            const candidate = candidates[i];
+            const score = this.#calculateScore(candidate.account, modelId, now);
+            if (!best || score > best.score) {
+                best = { ...candidate, score };
+            }
+        }
 
         // Select the best candidate
-        const best = scored[0];
-        best.account.lastUsed = Date.now();
+        best.account.lastUsed = now;
 
         // Consume a token from the bucket (unless in lastResort mode where we bypassed token check)
         if (fallbackLevel !== 'lastResort') {
@@ -150,81 +152,68 @@ export class HybridStrategy extends BaseStrategy {
      *   fallbackLevel: 'normal' | 'quota' | 'emergency' | 'lastResort'
      */
     #getCandidates(accounts, modelId) {
-        const candidates = accounts
-            .map((account, index) => ({ account, index }))
-            .filter(({ account }) => {
-                // Basic usability check
-                if (!this.isAccountUsable(account, modelId)) {
-                    return false;
-                }
+        const normal = [];
+        const fallback = [];
+        const emergency = [];
+        const lastResort = [];
 
-                // Health score check
-                if (!this.#healthTracker.isUsable(account.email)) {
-                    return false;
-                }
+        // Process all accounts in a single pass to avoid multiple .map().filter() allocations
+        for (let index = 0; index < accounts.length; index++) {
+            const account = accounts[index];
+            const candidate = { account, index };
 
-                // Token availability check
-                if (!this.#tokenBucketTracker.hasTokens(account.email)) {
-                    return false;
-                }
+            // 1. Check basic usability (not rate-limited, not disabled)
+            if (!this.isAccountUsable(account, modelId)) {
+                continue; // Not even a lastResort candidate
+            }
 
-                // Quota availability check (exclude critically low quota)
-                // Threshold priority: per-model > per-account > global > default
-                const effectiveThreshold = account.modelQuotaThresholds?.[modelId]
-                    ?? account.quotaThreshold
-                    ?? (config.globalQuotaThreshold || undefined);
-                if (this.#quotaTracker.isQuotaCritical(account, modelId, effectiveThreshold)) {
-                    logger.debug(`[HybridStrategy] Excluding ${account.email}: quota critically low for ${modelId} (threshold: ${effectiveThreshold ?? 'default'})`);
-                    return false;
-                }
+            // At this point, it's at least a lastResort candidate
+            lastResort.push(candidate);
 
-                return true;
-            });
+            // 2. Check token availability
+            if (!this.#tokenBucketTracker.hasTokens(account.email)) {
+                continue; // Cannot be emergency, fallback, or normal without tokens
+            }
 
-        if (candidates.length > 0) {
-            return { candidates, fallbackLevel: 'normal' };
+            // At this point, it's at least an emergency candidate (skipping health check)
+            emergency.push(candidate);
+
+            // 3. Check health score
+            if (!this.#healthTracker.isUsable(account.email)) {
+                continue; // Cannot be fallback or normal if unhealthy
+            }
+
+            // At this point, it's at least a fallback candidate (ignoring critical quota)
+            fallback.push(candidate);
+
+            // 4. Check quota availability
+            const effectiveThreshold = account.modelQuotaThresholds?.[modelId]
+                ?? account.quotaThreshold
+                ?? (config.globalQuotaThreshold || undefined);
+
+            if (this.#quotaTracker.isQuotaCritical(account, modelId, effectiveThreshold)) {
+                logger.debug(`[HybridStrategy] Excluding ${account.email}: quota critically low for ${modelId} (threshold: ${effectiveThreshold ?? 'default'})`);
+                continue; // Cannot be normal if quota is critical
+            }
+
+            // If it passes all checks, it's a normal candidate
+            normal.push(candidate);
         }
 
-        // If no candidates after quota filter, fall back to all usable accounts
-        // (better to use critical quota than fail entirely)
-        const fallback = accounts
-            .map((account, index) => ({ account, index }))
-            .filter(({ account }) => {
-                if (!this.isAccountUsable(account, modelId)) return false;
-                if (!this.#healthTracker.isUsable(account.email)) return false;
-                if (!this.#tokenBucketTracker.hasTokens(account.email)) return false;
-                return true;
-            });
+        if (normal.length > 0) {
+            return { candidates: normal, fallbackLevel: 'normal' };
+        }
+
         if (fallback.length > 0) {
             logger.warn('[HybridStrategy] All accounts have critical quota, using fallback');
             return { candidates: fallback, fallbackLevel: 'quota' };
         }
 
-        // Emergency fallback: bypass health check when ALL accounts are unhealthy
-        // This prevents "Max retries exceeded" when health scores are too low
-        const emergency = accounts
-            .map((account, index) => ({ account, index }))
-            .filter(({ account }) => {
-                if (!this.isAccountUsable(account, modelId)) return false;
-                if (!this.#tokenBucketTracker.hasTokens(account.email)) return false;
-                // Skip health check - use "least bad" account
-                return true;
-            });
         if (emergency.length > 0) {
             logger.warn('[HybridStrategy] EMERGENCY: All accounts unhealthy, using least bad account');
             return { candidates: emergency, fallbackLevel: 'emergency' };
         }
 
-        // Last resort: bypass BOTH health AND token bucket checks
-        // Only check basic usability (not rate-limited, not disabled)
-        const lastResort = accounts
-            .map((account, index) => ({ account, index }))
-            .filter(({ account }) => {
-                // Only check if account is usable (not rate-limited, not disabled)
-                if (!this.isAccountUsable(account, modelId)) return false;
-                // Skip health and token bucket checks entirely
-                return true;
-            });
         if (lastResort.length > 0) {
             logger.warn('[HybridStrategy] LAST RESORT: All accounts exhausted, using any usable account');
             return { candidates: lastResort, fallbackLevel: 'lastResort' };
@@ -237,7 +226,7 @@ export class HybridStrategy extends BaseStrategy {
      * Calculate the combined score for an account
      * @private
      */
-    #calculateScore(account, modelId) {
+    #calculateScore(account, modelId, now) {
         const email = account.email;
 
         // Health component (0-100 scaled by weight)
@@ -257,7 +246,7 @@ export class HybridStrategy extends BaseStrategy {
         // LRU component (older = higher score)
         // Use time since last use in seconds, capped at 1 hour (matches opencode-antigravity-auth)
         const lastUsed = account.lastUsed || 0;
-        const timeSinceLastUse = Math.min(Date.now() - lastUsed, 3600000); // Cap at 1 hour
+        const timeSinceLastUse = Math.min(now - lastUsed, 3600000); // Cap at 1 hour
         const lruSeconds = timeSinceLastUse / 1000;
         const lruComponent = lruSeconds * this.#weights.lru; // 0-3600 * 0.1 = 0-360 max
 
