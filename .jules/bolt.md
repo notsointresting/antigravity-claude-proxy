@@ -1,0 +1,4 @@
+## 2026-06-05 - Avoid .map().filter() and .map().sort() on hot paths
+
+**Learning:** When searching for the best candidate or filtering objects on a hot execution path (such as `selectAccount` in `HybridStrategy`), chaining `Array.prototype.map()`, `filter()`, and `sort()` creates multiple intermediate arrays, causing significant GC pressure and unnecessary O(N log N) sorting overhead when only the top candidate is needed. Additionally, repeated calls to `Date.now()` within the loop for every candidate wastes CPU cycles.
+**Action:** Replace `map().filter()` chains with a single-pass `for` loop that populates the resulting arrays. Replace `.map().sort()[0]` with a single-pass `for` loop that keeps track of the single best candidate. Hoist invariant calls like `Date.now()` outside the loop and pass the value down to helper functions.
