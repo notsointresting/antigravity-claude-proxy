@@ -1,0 +1,3 @@
+## 2026-06-06 - Optimize hot path memory allocations in AccountManager
+**Learning:** In highly-frequent code paths like `HybridStrategy.#getCandidates` and `selectAccount`, chaining JavaScript array methods (`.map().filter()`) and using `.sort()` introduces unnecessary intermediate array allocations, Object creations, and garbage collection pressure, which limits scale when dealing with many accounts per request.
+**Action:** Replace `O(N log N)` array `.sort()` calls that are only used to pick a single element (e.g., the best candidate) with `O(N)` manual single-pass tracking loops. Convert `.map().filter()` chains into a single `for` loop that iterates once, evaluating conditions concurrently without allocating discarded intermediate arrays.
