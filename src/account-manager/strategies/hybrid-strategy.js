@@ -75,22 +75,27 @@ export class HybridStrategy extends BaseStrategy {
             return { account: null, index: 0, waitMs };
         }
 
-        // Score and sort candidates
-        const scored = candidates.map(({ account, index }) => ({
-            account,
-            index,
-            score: this.#calculateScore(account, modelId)
-        }));
+        // Select the best candidate in a single pass (O(n) instead of O(n log n))
+        let bestAccount = null;
+        let bestIndex = -1;
+        let bestScore = -Infinity;
+        const now = Date.now();
 
-        scored.sort((a, b) => b.score - a.score);
+        for (let i = 0; i < candidates.length; i++) {
+            const { account, index } = candidates[i];
+            const score = this.#calculateScore(account, modelId, now);
+            if (score > bestScore) {
+                bestScore = score;
+                bestAccount = account;
+                bestIndex = index;
+            }
+        }
 
-        // Select the best candidate
-        const best = scored[0];
-        best.account.lastUsed = Date.now();
+        bestAccount.lastUsed = now;
 
         // Consume a token from the bucket (unless in lastResort mode where we bypassed token check)
         if (fallbackLevel !== 'lastResort') {
-            this.#tokenBucketTracker.consume(best.account.email);
+            this.#tokenBucketTracker.consume(bestAccount.email);
         }
 
         if (onSave) onSave();
@@ -106,12 +111,12 @@ export class HybridStrategy extends BaseStrategy {
             waitMs = 250;
         }
 
-        const position = best.index + 1;
+        const position = bestIndex + 1;
         const total = accounts.length;
         const fallbackInfo = fallbackLevel !== 'normal' ? `, fallback: ${fallbackLevel}` : '';
-        logger.info(`[HybridStrategy] Using account: ${best.account.email} (${position}/${total}, score: ${best.score.toFixed(1)}${fallbackInfo})`);
+        logger.info(`[HybridStrategy] Using account: ${bestAccount.email} (${position}/${total}, score: ${bestScore.toFixed(1)}${fallbackInfo})`);
 
-        return { account: best.account, index: best.index, waitMs };
+        return { account: bestAccount, index: bestIndex, waitMs };
     }
 
     /**
@@ -150,36 +155,37 @@ export class HybridStrategy extends BaseStrategy {
      *   fallbackLevel: 'normal' | 'quota' | 'emergency' | 'lastResort'
      */
     #getCandidates(accounts, modelId) {
-        const candidates = accounts
-            .map((account, index) => ({ account, index }))
-            .filter(({ account }) => {
-                // Basic usability check
-                if (!this.isAccountUsable(account, modelId)) {
-                    return false;
-                }
+        let candidates = [];
+        for (let i = 0; i < accounts.length; i++) {
+            const account = accounts[i];
 
-                // Health score check
-                if (!this.#healthTracker.isUsable(account.email)) {
-                    return false;
-                }
+            // Basic usability check
+            if (!this.isAccountUsable(account, modelId)) {
+                continue;
+            }
 
-                // Token availability check
-                if (!this.#tokenBucketTracker.hasTokens(account.email)) {
-                    return false;
-                }
+            // Health score check
+            if (!this.#healthTracker.isUsable(account.email)) {
+                continue;
+            }
 
-                // Quota availability check (exclude critically low quota)
-                // Threshold priority: per-model > per-account > global > default
-                const effectiveThreshold = account.modelQuotaThresholds?.[modelId]
-                    ?? account.quotaThreshold
-                    ?? (config.globalQuotaThreshold || undefined);
-                if (this.#quotaTracker.isQuotaCritical(account, modelId, effectiveThreshold)) {
-                    logger.debug(`[HybridStrategy] Excluding ${account.email}: quota critically low for ${modelId} (threshold: ${effectiveThreshold ?? 'default'})`);
-                    return false;
-                }
+            // Token availability check
+            if (!this.#tokenBucketTracker.hasTokens(account.email)) {
+                continue;
+            }
 
-                return true;
-            });
+            // Quota availability check (exclude critically low quota)
+            // Threshold priority: per-model > per-account > global > default
+            const effectiveThreshold = account.modelQuotaThresholds?.[modelId]
+                ?? account.quotaThreshold
+                ?? (config.globalQuotaThreshold || undefined);
+            if (this.#quotaTracker.isQuotaCritical(account, modelId, effectiveThreshold)) {
+                logger.debug(`[HybridStrategy] Excluding ${account.email}: quota critically low for ${modelId} (threshold: ${effectiveThreshold ?? 'default'})`);
+                continue;
+            }
+
+            candidates.push({ account, index: i });
+        }
 
         if (candidates.length > 0) {
             return { candidates, fallbackLevel: 'normal' };
@@ -187,14 +193,15 @@ export class HybridStrategy extends BaseStrategy {
 
         // If no candidates after quota filter, fall back to all usable accounts
         // (better to use critical quota than fail entirely)
-        const fallback = accounts
-            .map((account, index) => ({ account, index }))
-            .filter(({ account }) => {
-                if (!this.isAccountUsable(account, modelId)) return false;
-                if (!this.#healthTracker.isUsable(account.email)) return false;
-                if (!this.#tokenBucketTracker.hasTokens(account.email)) return false;
-                return true;
-            });
+        const fallback = [];
+        for (let i = 0; i < accounts.length; i++) {
+            const account = accounts[i];
+            if (!this.isAccountUsable(account, modelId)) continue;
+            if (!this.#healthTracker.isUsable(account.email)) continue;
+            if (!this.#tokenBucketTracker.hasTokens(account.email)) continue;
+            fallback.push({ account, index: i });
+        }
+
         if (fallback.length > 0) {
             logger.warn('[HybridStrategy] All accounts have critical quota, using fallback');
             return { candidates: fallback, fallbackLevel: 'quota' };
@@ -202,14 +209,15 @@ export class HybridStrategy extends BaseStrategy {
 
         // Emergency fallback: bypass health check when ALL accounts are unhealthy
         // This prevents "Max retries exceeded" when health scores are too low
-        const emergency = accounts
-            .map((account, index) => ({ account, index }))
-            .filter(({ account }) => {
-                if (!this.isAccountUsable(account, modelId)) return false;
-                if (!this.#tokenBucketTracker.hasTokens(account.email)) return false;
-                // Skip health check - use "least bad" account
-                return true;
-            });
+        const emergency = [];
+        for (let i = 0; i < accounts.length; i++) {
+            const account = accounts[i];
+            if (!this.isAccountUsable(account, modelId)) continue;
+            if (!this.#tokenBucketTracker.hasTokens(account.email)) continue;
+            // Skip health check - use "least bad" account
+            emergency.push({ account, index: i });
+        }
+
         if (emergency.length > 0) {
             logger.warn('[HybridStrategy] EMERGENCY: All accounts unhealthy, using least bad account');
             return { candidates: emergency, fallbackLevel: 'emergency' };
@@ -217,14 +225,15 @@ export class HybridStrategy extends BaseStrategy {
 
         // Last resort: bypass BOTH health AND token bucket checks
         // Only check basic usability (not rate-limited, not disabled)
-        const lastResort = accounts
-            .map((account, index) => ({ account, index }))
-            .filter(({ account }) => {
-                // Only check if account is usable (not rate-limited, not disabled)
-                if (!this.isAccountUsable(account, modelId)) return false;
-                // Skip health and token bucket checks entirely
-                return true;
-            });
+        const lastResort = [];
+        for (let i = 0; i < accounts.length; i++) {
+            const account = accounts[i];
+            // Only check if account is usable (not rate-limited, not disabled)
+            if (!this.isAccountUsable(account, modelId)) continue;
+            // Skip health and token bucket checks entirely
+            lastResort.push({ account, index: i });
+        }
+
         if (lastResort.length > 0) {
             logger.warn('[HybridStrategy] LAST RESORT: All accounts exhausted, using any usable account');
             return { candidates: lastResort, fallbackLevel: 'lastResort' };
@@ -237,7 +246,7 @@ export class HybridStrategy extends BaseStrategy {
      * Calculate the combined score for an account
      * @private
      */
-    #calculateScore(account, modelId) {
+    #calculateScore(account, modelId, now = Date.now()) {
         const email = account.email;
 
         // Health component (0-100 scaled by weight)
@@ -257,7 +266,7 @@ export class HybridStrategy extends BaseStrategy {
         // LRU component (older = higher score)
         // Use time since last use in seconds, capped at 1 hour (matches opencode-antigravity-auth)
         const lastUsed = account.lastUsed || 0;
-        const timeSinceLastUse = Math.min(Date.now() - lastUsed, 3600000); // Cap at 1 hour
+        const timeSinceLastUse = Math.min(now - lastUsed, 3600000); // Cap at 1 hour
         const lruSeconds = timeSinceLastUse / 1000;
         const lruComponent = lruSeconds * this.#weights.lru; // 0-3600 * 0.1 = 0-360 max
 

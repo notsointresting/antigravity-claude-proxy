@@ -1,0 +1,3 @@
+## 2026-06-08 - Array map/filter/sort chains vs. single-pass for loops on hot paths
+**Learning:** In heavily used methods like `HybridStrategy#getCandidates` and `selectAccount`, chaining `.map().filter()` and using `.sort()` to find the maximum value introduces unnecessary intermediate array allocations, O(n log n) overhead, and significant garbage collection pressure compared to a single-pass `for` loop which operates in O(n) and creates zero intermediate arrays.
+**Action:** When working on performance optimizations on critical hot paths, look for chained array iteration methods and sorting algorithms and replace them with single-pass `for` loops tracking state variables to drastically reduce memory usage and CPU cycles.
