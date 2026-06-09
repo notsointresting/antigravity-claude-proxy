@@ -1,0 +1,3 @@
+## 2024-05-24 - [Array Processing on Hot Paths]
+**Learning:** Chaining `.map().filter()` or `.map().sort()` on hot paths (like API account selection strategies) generates significant intermediate arrays, creating heavy garbage collection pressure. Sorting candidates simply to pick the highest score converts an O(n) operation to O(n log n).
+**Action:** When filtering or finding the optimal element in an array on a hot path, replace chained array methods with single-pass `for` loops. Track the highest candidate manually and push items into categorized arrays in one iteration to avoid unnecessary allocations and overhead.
