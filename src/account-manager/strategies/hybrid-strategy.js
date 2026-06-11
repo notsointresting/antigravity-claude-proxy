@@ -75,17 +75,19 @@ export class HybridStrategy extends BaseStrategy {
             return { account: null, index: 0, waitMs };
         }
 
-        // Score and sort candidates
-        const scored = candidates.map(({ account, index }) => ({
-            account,
-            index,
-            score: this.#calculateScore(account, modelId)
-        }));
+        // Score candidates and find the best one in a single pass
+        let best = null;
+        let bestScore = -Infinity;
 
-        scored.sort((a, b) => b.score - a.score);
+        for (let i = 0; i < candidates.length; i++) {
+            const candidate = candidates[i];
+            const score = this.#calculateScore(candidate.account, modelId);
 
-        // Select the best candidate
-        const best = scored[0];
+            if (score > bestScore) {
+                bestScore = score;
+                best = { account: candidate.account, index: candidate.index, score };
+            }
+        }
         best.account.lastUsed = Date.now();
 
         // Consume a token from the bucket (unless in lastResort mode where we bypassed token check)
@@ -150,84 +152,60 @@ export class HybridStrategy extends BaseStrategy {
      *   fallbackLevel: 'normal' | 'quota' | 'emergency' | 'lastResort'
      */
     #getCandidates(accounts, modelId) {
-        const candidates = accounts
-            .map((account, index) => ({ account, index }))
-            .filter(({ account }) => {
-                // Basic usability check
-                if (!this.isAccountUsable(account, modelId)) {
-                    return false;
-                }
+        const normals = [];
+        const quotas = [];
+        const emergencies = [];
+        const lastResorts = [];
 
-                // Health score check
-                if (!this.#healthTracker.isUsable(account.email)) {
-                    return false;
-                }
+        for (let i = 0; i < accounts.length; i++) {
+            const account = accounts[i];
 
-                // Token availability check
-                if (!this.#tokenBucketTracker.hasTokens(account.email)) {
-                    return false;
-                }
+            // Last resort: Only check if account is usable (not rate-limited, not disabled)
+            if (!this.isAccountUsable(account, modelId)) {
+                continue;
+            }
+            lastResorts.push({ account, index: i });
 
-                // Quota availability check (exclude critically low quota)
-                // Threshold priority: per-model > per-account > global > default
-                const effectiveThreshold = account.modelQuotaThresholds?.[modelId]
-                    ?? account.quotaThreshold
-                    ?? (config.globalQuotaThreshold || undefined);
-                if (this.#quotaTracker.isQuotaCritical(account, modelId, effectiveThreshold)) {
-                    logger.debug(`[HybridStrategy] Excluding ${account.email}: quota critically low for ${modelId} (threshold: ${effectiveThreshold ?? 'default'})`);
-                    return false;
-                }
+            // Emergency fallback: Bypass health check, but require tokens
+            if (!this.#tokenBucketTracker.hasTokens(account.email)) {
+                continue;
+            }
+            emergencies.push({ account, index: i });
 
-                return true;
-            });
+            // Quota fallback: Require health check
+            if (!this.#healthTracker.isUsable(account.email)) {
+                continue;
+            }
+            quotas.push({ account, index: i });
 
-        if (candidates.length > 0) {
-            return { candidates, fallbackLevel: 'normal' };
+            // Normal: All conditions met (check quota)
+            const effectiveThreshold = account.modelQuotaThresholds?.[modelId]
+                ?? account.quotaThreshold
+                ?? (config.globalQuotaThreshold || undefined);
+            if (this.#quotaTracker.isQuotaCritical(account, modelId, effectiveThreshold)) {
+                logger.debug(`[HybridStrategy] Excluding ${account.email}: quota critically low for ${modelId} (threshold: ${effectiveThreshold ?? 'default'})`);
+                continue;
+            }
+            normals.push({ account, index: i });
         }
 
-        // If no candidates after quota filter, fall back to all usable accounts
-        // (better to use critical quota than fail entirely)
-        const fallback = accounts
-            .map((account, index) => ({ account, index }))
-            .filter(({ account }) => {
-                if (!this.isAccountUsable(account, modelId)) return false;
-                if (!this.#healthTracker.isUsable(account.email)) return false;
-                if (!this.#tokenBucketTracker.hasTokens(account.email)) return false;
-                return true;
-            });
-        if (fallback.length > 0) {
+        if (normals.length > 0) {
+            return { candidates: normals, fallbackLevel: 'normal' };
+        }
+
+        if (quotas.length > 0) {
             logger.warn('[HybridStrategy] All accounts have critical quota, using fallback');
-            return { candidates: fallback, fallbackLevel: 'quota' };
+            return { candidates: quotas, fallbackLevel: 'quota' };
         }
 
-        // Emergency fallback: bypass health check when ALL accounts are unhealthy
-        // This prevents "Max retries exceeded" when health scores are too low
-        const emergency = accounts
-            .map((account, index) => ({ account, index }))
-            .filter(({ account }) => {
-                if (!this.isAccountUsable(account, modelId)) return false;
-                if (!this.#tokenBucketTracker.hasTokens(account.email)) return false;
-                // Skip health check - use "least bad" account
-                return true;
-            });
-        if (emergency.length > 0) {
+        if (emergencies.length > 0) {
             logger.warn('[HybridStrategy] EMERGENCY: All accounts unhealthy, using least bad account');
-            return { candidates: emergency, fallbackLevel: 'emergency' };
+            return { candidates: emergencies, fallbackLevel: 'emergency' };
         }
 
-        // Last resort: bypass BOTH health AND token bucket checks
-        // Only check basic usability (not rate-limited, not disabled)
-        const lastResort = accounts
-            .map((account, index) => ({ account, index }))
-            .filter(({ account }) => {
-                // Only check if account is usable (not rate-limited, not disabled)
-                if (!this.isAccountUsable(account, modelId)) return false;
-                // Skip health and token bucket checks entirely
-                return true;
-            });
-        if (lastResort.length > 0) {
+        if (lastResorts.length > 0) {
             logger.warn('[HybridStrategy] LAST RESORT: All accounts exhausted, using any usable account');
-            return { candidates: lastResort, fallbackLevel: 'lastResort' };
+            return { candidates: lastResorts, fallbackLevel: 'lastResort' };
         }
 
         return { candidates: [], fallbackLevel: 'normal' };
