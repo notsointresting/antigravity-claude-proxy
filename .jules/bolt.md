@@ -1,0 +1,3 @@
+## 2026-06-11 - Optimize Array Operations on Hot Paths
+**Learning:** When optimizing array operations on hot paths in this codebase (like account selection strategies), replacing chained `.map().filter()` and `.map().sort()` with single-pass `for` loops significantly reduces memory allocations and garbage collection overhead without sacrificing core business logic readability. Specifically, we avoided an O(n log n) `.sort()` to find the highest-scored candidate.
+**Action:** In future optimizations, prioritize replacing chained array methods with standard `for` loops on critical paths that run frequently, especially for finding max/min elements.
