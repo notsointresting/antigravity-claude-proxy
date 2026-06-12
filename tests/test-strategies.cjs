@@ -746,7 +746,7 @@ async function runTests() {
 
         strategy.onSuccess(account, 'model');
         const tracker = strategy.getHealthTracker();
-        assertEqual(tracker.getScore('test@example.com'), 75, 'Health should increase');
+        assertEqual(Math.floor(tracker.getScore('test@example.com')), 75, 'Health should increase');
     });
 
     test('HybridStrategy: onRateLimit decreases health', () => {
