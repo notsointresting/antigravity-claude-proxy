@@ -1,0 +1,3 @@
+## 2026-06-14 - [HybridStrategy Hot Path Optimization]
+**Learning:** In highly trafficked ranking paths, chaining `.map().filter()` significantly hurts performance by triggering multiple iterations and unnecessary closures, and sorting `O(N log N)` just to find the max value creates redundant CPU overhead. However, when optimizing a max search to a single-pass `O(N)` loop, it's critical to initialize the search with the first element's value rather than arbitrary numbers (`-Infinity`) or `null` pointers, as upstream logical errors could otherwise lead to unsafe `null` dereferences downstream.
+**Action:** When replacing chained array methods with `for` loops on hot paths, handle maximum element searches using the array's 0th element to ensure type safety in edge cases.
