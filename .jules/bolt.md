@@ -1,0 +1,3 @@
+## 2026-06-17 - O(N) Array Optimization Patterns
+**Learning:** Replaced chained `.map().sort()` and `.map().filter()` calls with single-pass `for` loops in `HybridStrategy`. Tracking the best item and bucketing directly eliminated several intermediate array allocations, reducing GC pressure and completely removing an O(n log n) sorting step on a hot evaluation path. Also, to ensure test stability, use `assertWithin` for replenishable token bucket assertions.
+**Action:** Always favor single-pass evaluations and direct collection construction on performance-critical paths rather than chaining immutable array operations that allocate short-lived objects.
