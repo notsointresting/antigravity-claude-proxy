@@ -1,0 +1,3 @@
+## 2026-06-18 - [Optimize array filtering in HybridStrategy]
+**Learning:** Refactoring multiple chained `.map().filter()` operations and `.sort()` calls into a single-pass `for` loop significantly improves performance by avoiding the creation of numerous intermediate arrays and reducing garbage collection pressure.
+**Action:** When filtering or sorting data in hot paths or frequently executed methods, prefer using a single `for` loop to track the best candidate instead of chaining array manipulation methods. Ensure variables are initialized properly and consider potential microbenchmark profiling to validate the optimization before applying it.
