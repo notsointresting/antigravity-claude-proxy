@@ -76,6 +76,24 @@ export function clampGeminiThinkingBudget(modelName, budget) {
 export function cleanCacheControl(messages) {
     if (!Array.isArray(messages)) return messages;
 
+    // Fast path: check if any message needs cleaning before allocating new arrays
+    let needsCleaning = false;
+    for (let i = 0; i < messages.length; i++) {
+        const msg = messages[i];
+        if (msg && typeof msg === 'object' && Array.isArray(msg.content)) {
+            for (let j = 0; j < msg.content.length; j++) {
+                const block = msg.content[j];
+                if (block && typeof block === 'object' && block.cache_control !== undefined) {
+                    needsCleaning = true;
+                    break;
+                }
+            }
+        }
+        if (needsCleaning) break;
+    }
+
+    if (!needsCleaning) return messages;
+
     let removedCount = 0;
 
     const cleaned = messages.map(message => {
@@ -86,6 +104,18 @@ export function cleanCacheControl(messages) {
 
         // Handle array content
         if (!Array.isArray(message.content)) return message;
+
+        // Check if this specific message needs cleaning
+        let messageNeedsCleaning = false;
+        for (let i = 0; i < message.content.length; i++) {
+            const block = message.content[i];
+            if (block && typeof block === 'object' && block.cache_control !== undefined) {
+                messageNeedsCleaning = true;
+                break;
+            }
+        }
+
+        if (!messageNeedsCleaning) return message;
 
         const cleanedContent = message.content.map(block => {
             if (!block || typeof block !== 'object') return block;
@@ -421,9 +451,16 @@ export function reorderAssistantContent(content) {
 
     // Log only if actual reordering happened (not just filtering)
     if (reordered.length === content.length) {
-        const originalOrder = content.map(b => b?.type || 'unknown').join(',');
-        const newOrder = reordered.map(b => b?.type || 'unknown').join(',');
-        if (originalOrder !== newOrder) {
+        let orderChanged = false;
+        for (let i = 0; i < content.length; i++) {
+            const origType = content[i]?.type || 'unknown';
+            const newType = reordered[i]?.type || 'unknown';
+            if (origType !== newType) {
+                orderChanged = true;
+                break;
+            }
+        }
+        if (orderChanged) {
             logger.debug('[ThinkingUtils] Reordered assistant content');
         }
     }
@@ -589,11 +626,59 @@ export function needsThinkingRecovery(messages) {
  * @returns {Array<Object>} Messages with invalid thinking blocks removed
  */
 function stripInvalidThinkingBlocks(messages, targetFamily = null) {
+    // Fast path: avoid map and filter entirely if no invalid thinking blocks exist
+    let needsStripping = false;
+    for (let i = 0; i < messages.length; i++) {
+        const msg = messages[i];
+        const content = msg.content || msg.parts;
+        if (!Array.isArray(content)) continue;
+
+        for (let j = 0; j < content.length; j++) {
+            const block = content[j];
+            if (!isThinkingPart(block)) continue;
+
+            if (!hasValidSignature(block)) {
+                needsStripping = true;
+                break;
+            }
+
+            if (targetFamily === 'gemini') {
+                const signature = block.thought === true ? block.thoughtSignature : block.signature;
+                const signatureFamily = getCachedSignatureFamily(signature);
+                if (!signatureFamily || signatureFamily !== targetFamily) {
+                    needsStripping = true;
+                    break;
+                }
+            }
+        }
+        if (needsStripping) break;
+    }
+
+    if (!needsStripping) return messages;
+
     let strippedCount = 0;
 
     const result = messages.map(msg => {
         const content = msg.content || msg.parts;
         if (!Array.isArray(content)) return msg;
+
+        // Check if this specific message needs modification
+        let messageNeedsStripping = false;
+        for (let j = 0; j < content.length; j++) {
+             const block = content[j];
+             if (!isThinkingPart(block)) continue;
+             if (!hasValidSignature(block)) { messageNeedsStripping = true; break; }
+             if (targetFamily === 'gemini') {
+                 const signature = block.thought === true ? block.thoughtSignature : block.signature;
+                 const signatureFamily = getCachedSignatureFamily(signature);
+                 if (!signatureFamily || signatureFamily !== targetFamily) {
+                     messageNeedsStripping = true;
+                     break;
+                 }
+             }
+        }
+
+        if (!messageNeedsStripping) return msg;
 
         const filtered = content.filter(block => {
             // Keep non-thinking blocks
