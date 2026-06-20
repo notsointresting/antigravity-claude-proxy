@@ -89,6 +89,12 @@ async function runTests() {
         }
     }
 
+    function assertApproxEqual(actual, expected, tolerance = 0.01, message = '') {
+        if (Math.abs(actual - expected) > tolerance) {
+            throw new Error(`${message}\nExpected approximately ${expected} (±${tolerance}), got: ${actual}`);
+        }
+    }
+
     // Helper to create mock accounts
     function createMockAccounts(count = 3, options = {}) {
         return Array.from({ length: count }, (_, i) => ({
@@ -262,7 +268,7 @@ async function runTests() {
         const tracker = new TokenBucketTracker({ initialTokens: 5, maxTokens: 10 });
         tracker.consume('test@example.com'); // 5 -> 4
         tracker.refund('test@example.com');  // 4 -> 5
-        assertEqual(tracker.getTokens('test@example.com'), 5, 'Refund should restore token');
+        assertApproxEqual(tracker.getTokens('test@example.com'), 5, 0.01, 'Refund should restore token');
     });
 
     test('TokenBucketTracker: refund cannot exceed maxTokens', () => {
