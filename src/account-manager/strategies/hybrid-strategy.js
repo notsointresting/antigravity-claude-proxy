@@ -75,17 +75,22 @@ export class HybridStrategy extends BaseStrategy {
             return { account: null, index: 0, waitMs };
         }
 
-        // Score and sort candidates
-        const scored = candidates.map(({ account, index }) => ({
-            account,
-            index,
-            score: this.#calculateScore(account, modelId)
-        }));
+        // Score candidates and track the best in a single pass (O(N))
+        let best = {
+            account: candidates[0].account,
+            index: candidates[0].index,
+            score: this.#calculateScore(candidates[0].account, modelId)
+        };
 
-        scored.sort((a, b) => b.score - a.score);
+        for (let i = 1; i < candidates.length; i++) {
+            const { account, index } = candidates[i];
+            const score = this.#calculateScore(account, modelId);
+            if (score > best.score) {
+                best = { account, index, score };
+            }
+        }
 
         // Select the best candidate
-        const best = scored[0];
         best.account.lastUsed = Date.now();
 
         // Consume a token from the bucket (unless in lastResort mode where we bypassed token check)
