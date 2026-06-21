@@ -1,0 +1,4 @@
+
+## 2026-06-21 - Avoiding Array.map().sort() for Max Selection on Hot Paths
+**Learning:** In highly trafficked methods like `HybridStrategy.#getNextAccount()`, finding the optimal account involved creating an intermediate array via `.map` and sorting the entire collection via `.sort()`. In an isolated V8 benchmark, a single-pass `for` loop tracking the maximum item was over 10x faster and avoided intermediate garbage collection pressure. Sorting a list to find just one max item is an $O(N \log N)$ operation solving an $O(N)$ problem.
+**Action:** Always refactor max-element searches to single-pass `for` loops on hot paths. Initialize the best-candidate tracking variable using the 0th element of the collection rather than `-Infinity` or `null` to ensure type safety and avoid unnecessary null-checks.
