@@ -76,6 +76,23 @@ export function clampGeminiThinkingBudget(modelName, budget) {
 export function cleanCacheControl(messages) {
     if (!Array.isArray(messages)) return messages;
 
+    let hasCacheControl = false;
+    for (let i = 0; i < messages.length; i++) {
+        const msg = messages[i];
+        if (msg && typeof msg === 'object' && Array.isArray(msg.content)) {
+            for (let j = 0; j < msg.content.length; j++) {
+                const block = msg.content[j];
+                if (block && typeof block === 'object' && block.cache_control !== undefined) {
+                    hasCacheControl = true;
+                    break;
+                }
+            }
+        }
+        if (hasCacheControl) break;
+    }
+
+    if (!hasCacheControl) return messages;
+
     let removedCount = 0;
 
     const cleaned = messages.map(message => {
@@ -86,6 +103,17 @@ export function cleanCacheControl(messages) {
 
         // Handle array content
         if (!Array.isArray(message.content)) return message;
+
+        let messageNeedsCleaning = false;
+        for (let i = 0; i < message.content.length; i++) {
+            const block = message.content[i];
+            if (block && typeof block === 'object' && block.cache_control !== undefined) {
+                messageNeedsCleaning = true;
+                break;
+            }
+        }
+
+        if (!messageNeedsCleaning) return message;
 
         const cleanedContent = message.content.map(block => {
             if (!block || typeof block !== 'object') return block;
@@ -421,9 +449,15 @@ export function reorderAssistantContent(content) {
 
     // Log only if actual reordering happened (not just filtering)
     if (reordered.length === content.length) {
-        const originalOrder = content.map(b => b?.type || 'unknown').join(',');
-        const newOrder = reordered.map(b => b?.type || 'unknown').join(',');
-        if (originalOrder !== newOrder) {
+        let orderChanged = false;
+        for (let i = 0; i < content.length; i++) {
+            if ((content[i]?.type || 'unknown') !== (reordered[i]?.type || 'unknown')) {
+                orderChanged = true;
+                break;
+            }
+        }
+
+        if (orderChanged) {
             logger.debug('[ThinkingUtils] Reordered assistant content');
         }
     }
