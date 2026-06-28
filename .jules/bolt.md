@@ -1,0 +1,3 @@
+## 2026-06-28 - Optimizing Cascading Filtering with Single-Pass Array Construction
+**Learning:** Chaining `.map().filter()` repeatedly on the same source array to build tiered categorizations (like fallback accounts) introduces massive O(N) overhead through intermediate array creation and redundant iteration. When fallback lists are built sequentially based on cascading conditions, they can all be constructed concurrently during a single pass.
+**Action:** Replace sequential `.map().filter()` chains with a single `for` loop that pushes elements directly into the appropriate destination arrays using fast `continue` statements for early bailouts.
