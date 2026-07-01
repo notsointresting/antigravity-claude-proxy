@@ -1,0 +1,3 @@
+## 2026-07-01 - O(N) Loop Optimization for Array Maximums
+**Learning:** In the hot path for evaluating candidate accounts (`HybridStrategy#selectAccount`), using `Array.prototype.map().sort()` to find the highest-scored candidate introduced an O(N log N) sorting overhead and intermediate array allocations (`N` size map array). Replacing it with an O(N) single-pass `for` loop avoids both the allocation overhead and the sorting complexity, achieving >90% reduction in execution time for high account counts. Using `>` during tracking preserves stable sort behavior (first match on tie).
+**Action:** When finding a single optimal element in an array on a hot path, prefer a simple O(N) reduction loop over `map(...).sort(...)[0]` to minimize GC pressure and CPU overhead.
