@@ -76,6 +76,28 @@ export function clampGeminiThinkingBudget(modelName, budget) {
 export function cleanCacheControl(messages) {
     if (!Array.isArray(messages)) return messages;
 
+    // Fast path: Check if any block actually has cache_control
+    let hasCacheControl = false;
+    for (let i = 0; i < messages.length; i++) {
+        const msg = messages[i];
+        if (!msg || typeof msg !== 'object') continue;
+
+        const content = msg.content;
+        if (!Array.isArray(content)) continue;
+
+        for (let j = 0; j < content.length; j++) {
+            const block = content[j];
+            if (block && typeof block === 'object' && block.cache_control !== undefined) {
+                hasCacheControl = true;
+                break;
+            }
+        }
+        if (hasCacheControl) break;
+    }
+
+    // If nothing to clean, return the original array untouched to prevent memory allocation and GC pressure
+    if (!hasCacheControl) return messages;
+
     let removedCount = 0;
 
     const cleaned = messages.map(message => {
@@ -87,7 +109,20 @@ export function cleanCacheControl(messages) {
         // Handle array content
         if (!Array.isArray(message.content)) return message;
 
-        const cleanedContent = message.content.map(block => {
+        // Message-level fast path to avoid re-allocating content array if not needed
+        let messageHasCacheControl = false;
+        const content = message.content;
+        for (let j = 0; j < content.length; j++) {
+            const block = content[j];
+            if (block && typeof block === 'object' && block.cache_control !== undefined) {
+                messageHasCacheControl = true;
+                break;
+            }
+        }
+
+        if (!messageHasCacheControl) return message;
+
+        const cleanedContent = content.map(block => {
             if (!block || typeof block !== 'object') return block;
 
             // Check if cache_control exists before destructuring
@@ -279,6 +314,27 @@ function filterContentArray(contentArray) {
  * @returns {Array<{role: string, parts: Array}>} Filtered contents with unsigned thinking blocks removed
  */
 export function filterUnsignedThinkingBlocks(contents) {
+    if (!Array.isArray(contents)) return contents;
+
+    // Fast path: check if any part is a thinking part
+    let hasThinking = false;
+    for (let i = 0; i < contents.length; i++) {
+        const content = contents[i];
+        if (!content || typeof content !== 'object' || !Array.isArray(content.parts)) continue;
+
+        for (let j = 0; j < content.parts.length; j++) {
+            const part = content.parts[j];
+            if (part && isThinkingPart(part)) {
+                hasThinking = true;
+                break;
+            }
+        }
+        if (hasThinking) break;
+    }
+
+    // If no thinking parts exist, return the original array untouched to prevent memory allocation and GC pressure
+    if (!hasThinking) return contents;
+
     return contents.map(content => {
         if (!content || typeof content !== 'object') return content;
 
@@ -341,6 +397,19 @@ export function removeTrailingThinkingBlocks(content) {
 export function restoreThinkingSignatures(content) {
     if (!Array.isArray(content)) return content;
 
+    // Fast path: Check if any thinking blocks exist
+    let hasThinking = false;
+    for (let i = 0; i < content.length; i++) {
+        const block = content[i];
+        if (block && block.type === 'thinking') {
+            hasThinking = true;
+            break;
+        }
+    }
+
+    // If no thinking blocks exist, return original array untouched to prevent memory allocation and GC pressure
+    if (!hasThinking) return content;
+
     const originalLength = content.length;
     const filtered = [];
 
@@ -375,6 +444,55 @@ export function restoreThinkingSignatures(content) {
  */
 export function reorderAssistantContent(content) {
     if (!Array.isArray(content)) return content;
+
+    // Fast path: Check if any reordering, dropping, or sanitizing is actually needed
+    // sanitizing creates new objects which breaks object identity, so we avoid it if possible
+    let needsModification = false;
+    let expectedType = 0; // 0: thinking, 1: text/other, 2: tool_use
+
+    for (let i = 0; i < content.length; i++) {
+        const block = content[i];
+        if (!block) {
+            needsModification = true;
+            break;
+        }
+
+        if (block.type === 'thinking' || block.type === 'redacted_thinking') {
+            if (expectedType > 0) {
+                needsModification = true;
+                break;
+            }
+            // Always needs modification if it's a thinking block because of sanitizeAnthropicThinkingBlock
+            needsModification = true;
+            break;
+        } else if (block.type === 'text') {
+            if (expectedType > 1) {
+                needsModification = true;
+                break;
+            }
+            expectedType = 1;
+            // Always needs modification if it's a text block because of dropping empty ones or sanitizeTextBlock
+            needsModification = true;
+            break;
+        } else if (block.type === 'tool_use') {
+            expectedType = 2;
+            // Always needs modification because of sanitizeToolUseBlock
+            needsModification = true;
+            break;
+        } else {
+            // Other blocks go to text position
+            if (expectedType > 1) {
+                needsModification = true;
+                break;
+            }
+            expectedType = 1;
+        }
+    }
+
+    // If no modifications are needed, return original array untouched to prevent memory allocation and GC pressure
+    if (!needsModification) {
+        return content;
+    }
 
     // Even for single-element arrays, we need to sanitize thinking blocks
     if (content.length === 1) {
