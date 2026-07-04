@@ -421,9 +421,17 @@ export function reorderAssistantContent(content) {
 
     // Log only if actual reordering happened (not just filtering)
     if (reordered.length === content.length) {
-        const originalOrder = content.map(b => b?.type || 'unknown').join(',');
-        const newOrder = reordered.map(b => b?.type || 'unknown').join(',');
-        if (originalOrder !== newOrder) {
+        // Optimized: element-by-element comparison to avoid array/string allocations
+        let orderChanged = false;
+        for (let i = 0; i < content.length; i++) {
+            const origType = content[i]?.type || 'unknown';
+            const newType = reordered[i]?.type || 'unknown';
+            if (origType !== newType) {
+                orderChanged = true;
+                break;
+            }
+        }
+        if (orderChanged) {
             logger.debug('[ThinkingUtils] Reordered assistant content');
         }
     }
