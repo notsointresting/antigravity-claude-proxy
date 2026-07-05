@@ -1,0 +1,3 @@
+## 2024-05-18 - [Optimizing Hot Path Array Operations]
+**Learning:** In heavily used account rotation strategies (like `HybridStrategy`), chaining `.map().filter()` or using `.map().sort()` causes significant garbage collection overhead and cpu spikes due to intermediate object and array allocations. Sorting to find a max element is unnecessarily O(N log N).
+**Action:** When evaluating accounts or finding best candidates on request hot paths, prefer single-pass `for` loops that evaluate conditions inline (using `continue` statements to preserve complex logic flow) and manually track the best candidate (O(N) max search). Use `>` to preserve stable sorting when replacing `.sort((a,b) => b.score - a.score)`.
